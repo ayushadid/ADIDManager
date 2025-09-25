@@ -7,6 +7,9 @@ const UserSchema=new mongoose.Schema(
         password: {type:String, required:true},
         profileImageUrl:{type:String, default:null},
         role:{type:String, enum: ["admin","member"],default:"member"},
+        pushSubscription: {
+        type: Object,
+    }
     },
     {timestamps: true}
 );

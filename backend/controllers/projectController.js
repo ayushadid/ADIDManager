@@ -1,5 +1,6 @@
-const Project = require("../models/Project");
-
+const mongoose = require('mongoose');
+const Project = require('../models/Project');
+const Task = require('../models/Task');
 /**
  * @desc    Create a new project
  * @route   POST /api/projects
@@ -63,10 +64,70 @@ const getAllProjects = async (req, res) => {
   }
 };
 
+/**
+ * @desc    Get all tasks for a project, formatted for a Gantt chart.
+ * @route   GET /api/projects/:id/gantt
+ * @access  Private
+ */
+const formatGanttDate = (date) => {
+    if (!date) return null;
+    const d = new Date(date);
+    const year = d.getFullYear();
+    const month = String(d.getMonth() + 1).padStart(2, '0');
+    const day = String(d.getDate()).padStart(2, '0');
+    const hours = String(d.getHours()).padStart(2, '0');
+    const minutes = String(d.getMinutes()).padStart(2, '0');
+    return `${year}-${month}-${day} ${hours}:${minutes}`;
+};
+
+const getProjectGanttData = async (req, res) => {
+    try {
+        const { id: projectId } = req.params;
+
+        const tasks = await Task.find({ 
+            project: projectId,
+            startDate: { $ne: null }, 
+            dueDate: { $ne: null }
+        })
+        .populate('dependencies', '_id')
+        .sort({ startDate: 1 });
+
+        if (!tasks) {
+            return res.status(404).json({ message: "Project not found or has no tasks." });
+        }
+
+        const formattedData = {
+            data: tasks.map(task => ({
+                id: task._id,
+                text: task.title,
+                // 👇 This is the corrected part 👇
+                start_date: formatGanttDate(task.startDate),
+                end_date: formatGanttDate(task.dueDate),
+                progress: task.progress / 100,
+            })),
+            links: tasks.flatMap(task => 
+                task.dependencies.map(dep => ({
+                    id: new mongoose.Types.ObjectId(),
+                    source: dep._id,
+                    target: task._id,
+                    type: "0"
+                }))
+            )
+        };
+
+        res.json(formattedData);
+
+    } catch (error) {
+        console.error("Error fetching Gantt data:", error);
+        res.status(500).json({ message: "Server error" });
+    }
+};
+
 
 module.exports = {
   createProject,
   getProjects,
-  getAllProjects, // 👈 Add the new function here
+  getAllProjects,
+  getProjectGanttData // 👈 Add the new function here
 };
 

@@ -1,33 +1,29 @@
 import React from 'react';
-import { useNavigate } from 'react-router-dom'; // Import useNavigate hook
+import { useNavigate } from 'react-router-dom';
 
 const UserCard = ({ userInfo }) => {
-    const navigate = useNavigate(); // Initialize useNavigate
+    const navigate = useNavigate();
 
     const handleCardClick = () => {
-        // Navigate to the new user tasks details page
-        // Ensure userInfo._id is available
         if (userInfo && userInfo._id) {
             navigate(`/admin/users/${userInfo._id}/tasks`);
         } else {
             console.warn("User ID not found for navigation.");
-            // Optionally show a toast error or handle this case gracefully
-            // toast.error("Could not find user details to navigate.");
         }
     };
 
     return (
-        // Add cursor-pointer and onClick handler to the main div
         <div
             className='user-card p-4 border rounded-lg shadow-sm bg-white cursor-pointer hover:shadow-md transition-shadow'
-            onClick={handleCardClick} // Add the click handler here
+            onClick={handleCardClick}
         >
             {/* Top: Avatar and Info */}
             <div className='flex items-center gap-3'>
                 <img
-                    src={userInfo?.profileImageUrl}
-                    alt="Avatar"
-                    className='w-12 h-12 rounded-full border-2 border-white'
+                    // --- THIS IS THE MODIFIED LINE ---
+                    src={userInfo?.profileImageUrl || `https://ui-avatars.com/api/?name=${(userInfo?.name || 'A').replace(/\s/g, '+')}`}
+                    alt={userInfo?.name}
+                    className='w-12 h-12 rounded-full border-2 border-white object-cover'
                 />
                 <div>
                     <p className='text-sm font-medium'>{userInfo?.name}</p>

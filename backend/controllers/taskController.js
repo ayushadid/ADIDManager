@@ -44,6 +44,82 @@ const getActiveTimer = async (req, res) => {
     }
 };
 
+// Add this new function to taskController.js
+
+/**
+ * @desc    Allows an authorized user (admin, creator, reviewer) to directly update a task's status.
+ * @route   PUT /api/tasks/:id/direct-status-update
+ * @access  Private
+ */
+const directStatusUpdate = async (req, res) => {
+    try {
+        const { newStatus } = req.body; // e.g., "Pending Review", "Approved"
+        const taskId = req.params.id;
+        const user = req.user;
+
+        const task = await Task.findById(taskId);
+        if (!task) {
+            return res.status(404).json({ message: "Task not found." });
+        }
+
+        // --- Permission Logic ---
+        const isCreator = task.createdBy.toString() === user._id.toString();
+        const isReviewer = task.reviewers.some(id => id.toString() === user._id.toString());
+        const isAdmin = user.role === 'admin';
+
+        let allowedStatuses = [];
+        if (isAdmin || isCreator) {
+            // Admins and Creators have full power, including final approval.
+            allowedStatuses = ["Pending", "In Progress", "Pending Review", "Pending Final Approval", "Approved", "ChangesRequested"];
+        } else if (isReviewer) {
+            // Reviewers can do everything EXCEPT the final "Approved" status.
+            allowedStatuses = ["Pending", "In Progress", "Pending Review", "Pending Final Approval", "ChangesRequested"];
+        }
+
+        if (!allowedStatuses.includes(newStatus)) {
+            return res.status(403).json({ message: `Forbidden: You do not have permission to set this status to "${newStatus}".` });
+        }
+
+        // --- Status Mapping Logic ---
+        // This translates the single "status" from the frontend into the correct DB state.
+        switch (newStatus) {
+            case "Pending":
+                task.status = "Pending";
+                task.reviewStatus = "NotSubmitted";
+                break;
+            case "In Progress":
+                task.status = "In Progress";
+                task.reviewStatus = "NotSubmitted";
+                break;
+            case "Pending Review":
+                task.status = "Completed";
+                task.reviewStatus = "PendingReview";
+                break;
+            case "Pending Final Approval":
+                task.status = "Completed";
+                task.reviewStatus = "PendingFinalApproval";
+                break;
+            case "Approved":
+                task.status = "Completed";
+                task.reviewStatus = "Approved";
+                break;
+            case "ChangesRequested":
+                task.status = determineRevertedStatus(task); // Use our smart helper
+                task.reviewStatus = "ChangesRequested";
+                break;
+            default:
+                return res.status(400).json({ message: "Invalid status provided." });
+        }
+
+        const updatedTask = await task.save();
+        res.json({ message: "Task status updated successfully.", task: updatedTask });
+
+    } catch (error) {
+        console.error("Error in direct status update:", error);
+        res.status(500).json({ message: "Server Error", error: error.message });
+    }
+};
+
 const getUserBoardData = async (req, res) => {
     try {
         const userId = req.user._id;
@@ -236,16 +312,19 @@ const stopTimer = async (req, res) => {
 //@access Private
 // controllers/taskController.js
 // Add this helper function above your getTasks function
-const getSummaryCounts = async (filter) => {
+// In taskController.js
+
+const getSummaryCounts = async (filter, user) => { // Now requires the 'user' object
     const today = new Date();
     today.setHours(0, 0, 0, 0);
 
-    // Create a new filter for counts that doesn't include status-specific fields
     const baseFilterForCounts = { ...filter };
     delete baseFilterForCounts.status;
-    delete baseFilterForCounts.isOverdue;
+    delete baseFilterForCounts.reviewStatus;
     delete baseFilterForCounts.dueDate;
+    delete baseFilterForCounts.$or;
 
+    // Standard counts
     const allTasks = await Task.countDocuments(baseFilterForCounts);
     const pendingTasks = await Task.countDocuments({ ...baseFilterForCounts, status: "Pending" });
     const inProgressTasks = await Task.countDocuments({ ...baseFilterForCounts, status: "In Progress" });
@@ -256,23 +335,39 @@ const getSummaryCounts = async (filter) => {
         dueDate: { $lt: today } 
     });
 
-    return { all: allTasks, pendingTasks, inProgressTasks, completedTasks, overdueTasks };
+    // New review system counts
+    const pendingReviewTasks = await Task.countDocuments({ ...baseFilterForCounts, reviewStatus: "PendingReview" });
+    const pendingFinalApprovalTasks = await Task.countDocuments({ ...baseFilterForCounts, reviewStatus: "PendingFinalApproval" });
+    const changesRequestedTasks = await Task.countDocuments({ ...baseFilterForCounts, reviewStatus: "ChangesRequested" });
+    const approvedTasks = await Task.countDocuments({ ...baseFilterForCounts, reviewStatus: "Approved" });
+
+    // New intelligent, consolidated count for the current user
+    const awaitingMyApprovalTasks = await Task.countDocuments({
+        ...baseFilterForCounts,
+        $or: [
+            { reviewStatus: 'PendingReview', reviewers: user._id },
+            { reviewStatus: 'PendingFinalApproval', createdBy: user._id }
+        ]
+    });
+
+    return { 
+        all: allTasks, pendingTasks, inProgressTasks, completedTasks, overdueTasks,
+        pendingReviewTasks, pendingFinalApprovalTasks, changesRequestedTasks, approvedTasks,
+        awaitingMyApprovalTasks // The new count for the user's action items
+    };
 };
 
 
+// In taskController.js
+
 const getTasks = async (req, res) => {
     try {
-        // --- CHECKPOINT 1: See what the frontend is sending ---
-        console.log("---------- New Request Received ----------");
-        console.log("1. Received query params from frontend:", req.query);
-
         const { 
-            status, projectId, dueDate, createdDate, isOverdue, assignedUserId, sortBy 
+            status, projectId, dueDate, createdDate, assignedUserId, sortBy 
         } = req.query;
         
         const isUserAdmin = req.user.role === "admin";
         
-        // Build a single, reusable filter object for all queries
         let baseFilter = {};
         if (isUserAdmin) {
             if (assignedUserId && assignedUserId !== 'all') {
@@ -289,14 +384,31 @@ const getTasks = async (req, res) => {
         const today = new Date();
         today.setHours(0, 0, 0, 0);
 
-        if (isOverdue === 'true') {
+        const statusParam = status ? status.toLowerCase() : '';
+
+        // --- Comprehensive Filter Logic ---
+        if (statusParam === 'awaiting my approval') {
+            baseFilter.$or = [
+                { reviewStatus: 'PendingReview', reviewers: req.user._id },
+                { reviewStatus: 'PendingFinalApproval', createdBy: req.user._id }
+            ];
+        } else if (statusParam === 'overdue') {
             baseFilter.status = { $ne: 'Completed' };
             baseFilter.dueDate = { $lt: today };
-        } else if (status && status !== 'All') {
-            baseFilter.status = status;
+        } else if (statusParam === 'pending review') {
+            baseFilter.reviewStatus = 'PendingReview';
+        } else if (statusParam === 'pending final approval') {
+            baseFilter.reviewStatus = 'PendingFinalApproval';
+        } else if (statusParam === 'changes requested') {
+            baseFilter.reviewStatus = 'ChangesRequested';
+        } else if (statusParam === 'approved') {
+            baseFilter.reviewStatus = 'Approved';
+        } else if (status && status.toLowerCase() !== 'all') {
+            baseFilter.status = new RegExp(`^${status}$`, 'i');
         }
 
-        if (dueDate && isOverdue !== 'true') {
+        // Date filters are applied independently, unless it's an 'overdue' search
+        if (dueDate && statusParam !== 'overdue') {
             const targetDueDate = new Date(dueDate);
             baseFilter.dueDate = { 
                 $gte: new Date(targetDueDate.setHours(0, 0, 0, 0)), 
@@ -311,63 +423,64 @@ const getTasks = async (req, res) => {
             };
         }
 
-        // --- CHECKPOINT 2: See the final filter object before the query ---
-        console.log("2. Constructed DB filter object:", JSON.stringify(baseFilter, null, 2));
-
         let tasks = [];
+        const populateOptions = [
+            { path: "assignedTo", select: "name profileImageUrl" },
+            { path: "project", select: "name" },
+            { path: "createdBy", select: "name profileImageUrl" },
+            { path: "reviewers", select: "name profileImageUrl" },
+        ];
 
         if (sortBy === 'hours') {
-            // --- CHECKPOINT 3A: Confirming the 'Sort by Hours' path is taken ---
-            console.log("3. Sorting Method: By Hours (Aggregation)");
-
+            // Aggregation path preserved
             tasks = await Task.aggregate([
                 { $match: baseFilter },
                 { $lookup: { from: 'timelogs', localField: '_id', foreignField: 'task', as: 'timeLogs' }},
                 { $addFields: { totalDuration: { $sum: "$timeLogs.duration" } }},
                 { $sort: { totalDuration: -1, createdAt: -1 } },
-                { $lookup: { from: 'projects', localField: 'project', foreignField: 'id', as: 'project' } },
                 { $lookup: { from: 'users', localField: 'assignedTo', foreignField: '_id', as: 'assignedTo' } },
+                { $lookup: { from: 'users', localField: 'createdBy', foreignField: '_id', as: 'createdBy' } },
+                { $unwind: { path: "$createdBy", preserveNullAndEmptyArrays: true } },
+                { $lookup: { from: 'users', localField: 'reviewers', foreignField: '_id', as: 'reviewers' } },
+                { $lookup: { from: 'projects', localField: 'project', foreignField: '_id', as: 'project' } },
                 { $unwind: { path: "$project", preserveNullAndEmptyArrays: true } },
             ]);
-
         } else {
-            // --- CHECKPOINT 3B: Confirming the 'Default Sort' path is taken ---
-            console.log("3. Sorting Method: Default (by Most Recent)");
-
-            const populateOptions = [
-                { path: "assignedTo", select: "name email profileImageUrl" },
-                { path: "project", select: "name" },
-            ];
+            // Default .find().populate() path preserved
             tasks = await Task.find(baseFilter)
                 .populate(populateOptions)
                 .sort({ createdAt: -1 });
         }
         
-        // --- CHECKPOINT 4: See how many tasks were found ---
-        console.log(`4. Found ${tasks.length} tasks in the database.`);
+        const processedTasks = tasks.map(task => {
+            const taskObject = task.toObject ? task.toObject() : task;
+            return taskObject;
+        });
         
-        // --- The rest of the function processes the results ---
-        const processedTasks = await Promise.all(
-            tasks.map(async (task) => {
-                const taskObject = task.toObject ? task.toObject() : task;
-                taskObject.completedTodoCount = (taskObject.todoChecklist || []).filter(item => item.completed).length;
-                const isTaskOverdue = 
-                    taskObject.status !== 'Completed' &&
-                    taskObject.dueDate &&
-                    new Date(taskObject.dueDate) < today;
-                taskObject.isOverdue = isTaskOverdue;
-                if (!isUserAdmin && taskObject.remarks) {
-                    delete taskObject.remarks;
-                }
-                return taskObject;
-            })
-        );
-        
-        const statusSummary = await getSummaryCounts(baseFilter);
+        let canUserReviewOrApprove = false;
+        if (req.user.role === 'admin') {
+            canUserReviewOrApprove = true;
+        } else {
+            // Check if the user is the creator or a reviewer on ANY task
+            const isStakeholder = await Task.findOne({
+                $or: [
+                    { createdBy: req.user._id },
+                    { reviewers: req.user._id }
+                ]
+            }).lean(); // .lean() makes the query faster
+            
+            if (isStakeholder) {
+                canUserReviewOrApprove = true;
+            }
+        }
+        // --- END: NEW PERMISSION LOGIC ---
+
+        const statusSummary = await getSummaryCounts(baseFilter, req.user);
 
         res.json({
             tasks: processedTasks,
             statusSummary,
+            canUserReviewOrApprove, // <-- Send the new flag to the frontend
         });
 
     } catch (error) {
@@ -489,7 +602,11 @@ const getTaskById = async (req, res) => {
             { path: "assignedTo", select: "name email profileImageUrl" },
             { path: "remarks.madeBy", select: "name email profileImageUrl" } ,
             { path: "project", select: "name" },// This is now always included
-            { path: "comments.madeBy", select: "name" }
+            { path: "comments.madeBy", select: "name" },
+            { path: "dependencies", select: "title status" },
+            { path: "createdBy", select: "name" },
+            { path: "reviewers", select: "name" },
+            { path: "revisionHistory.madeBy", select: "name" }
         ];
 
         /* // REMOVED: Conditional population
@@ -522,6 +639,63 @@ const getTaskById = async (req, res) => {
     }
 };
 
+// ... (your other controller functions)
+
+/**
+ * @desc    Get all tasks for a specific month, formatted for the calendar view.
+ * @route   GET /api/tasks/calendar
+ * @access  Private
+ */
+const getTasksForCalendar = async (req, res) => {
+    try {
+        const { month, year, userId } = req.query;
+        const isUserAdmin = req.user.role === 'admin';
+
+        if (!month || !year) {
+            return res.status(400).json({ message: "Month and year are required." });
+        }
+
+        // 1. Create the date range for the entire month
+        const startDate = new Date(year, month - 1, 1);
+        const endDate = new Date(year, month, 0, 23, 59, 59); // Last day of the month
+
+        // 2. Build the database query filter
+        const filter = {
+            dueDate: { $gte: startDate, $lte: endDate }
+        };
+
+        // 3. Apply user-specific filtering for security
+        if (isUserAdmin && userId && userId !== 'all') {
+            // If an admin is filtering for a specific user
+            filter.assignedTo = userId;
+        } else if (!isUserAdmin) {
+            // Regular users can only see their own tasks
+            filter.assignedTo = req.user._id;
+        }
+        // If an admin selects "all users", no 'assignedTo' filter is added.
+
+        const tasks = await Task.find(filter).select('title dueDate status');
+
+        // 4. Format the data into the structure DayPilot expects
+        const formattedEvents = tasks.map(task => ({
+            id: task._id,
+            text: task.title,
+            start: task.dueDate, // The start of the event
+            end: task.dueDate,   // The end of the event
+            // Add some styling based on status
+            backColor: task.status === 'Completed' ? '#a3e635' : // Green
+                       task.status === 'In Progress' ? '#60a5fa' : // Blue
+                       '#f87171' // Red for Pending/Overdue
+        }));
+
+        res.json(formattedEvents);
+
+    } catch (error) {
+        console.error("Error fetching tasks for calendar:", error);
+        res.status(500).json({ message: "Server Error" });
+    }
+};
+
 
 //@desc Create a new task (admin only)
 //@route POST /api/tasks/
@@ -531,6 +705,9 @@ const getTaskById = async (req, res) => {
 // Make sure these models are imported at the top of your controller file
 
 
+// Add 'web-push' to your imports at the top of the file
+const webpush = require('web-push');
+
 const createTask = async (req, res) => {
     try {
         const {
@@ -538,66 +715,85 @@ const createTask = async (req, res) => {
             title,
             description,
             priority,
-            startDate,       
+            startDate,
             estimatedHours,
+            dependencies,
             dueDate,
             assignedTo,
             attachments,
             todoChecklist,
+            reviewers
         } = req.body;
 
         if (!project) {
-            res.status(400);
-            throw new Error("Project ID is required");
+            return res.status(400).json({ message: "Project ID is required" });
         }
         if (!Array.isArray(assignedTo)) {
-            return res
-                .status(400)
-                .json({ message: "AssignedTo must be an array of userIds" })
+            return res.status(400).json({ message: "AssignedTo must be an array of userIds" });
         }
 
-        const task = await Task.create({
+        const taskData = {
             project,
             title,
             description,
             priority,
-            startDate,       // 👈 Add the new field to the database object
+            startDate,
             estimatedHours,
             dueDate,
             assignedTo,
             createdBy: req.user._id,
             todoChecklist,
             attachments,
-        });
+            dependencies: dependencies ? dependencies.map(dep => dep.value) : [],
+            reviewers
+        };
+
+        if (taskData.assignedTo && taskData.assignedTo.length > 0 && (!taskData.reviewers || taskData.reviewers.length === 0)) {
+            taskData.reviewers = [req.user._id];
+        }
+
+        const task = await Task.create(taskData);
         
         const { io, userSocketMap } = req;
 
-        // --- START: Corrected Notification Logic ---
         if (assignedTo && assignedTo.length > 0) {
-            for (const userId of assignedTo) {
-                // 1. Create and save the notification to the database
+            // Fetch the full user objects to get their email and push subscription
+            const assignedUsers = await User.find({ '_id': { $in: assignedTo } });
+            
+            for (const user of assignedUsers) {
+                // 1. Save Database Notification
                 const newNotification = await Notification.create({
-                    recipient: userId,
+                    recipient: user._id,
                     sender: req.user._id,
                     message: `${req.user.name} assigned you a new task: "${title}"`,
                     link: `/user/task-details/${task._id}`,
                 });
-
-                // 2. Populate the sender details to make it a complete object
-                const populatedNotification = await Notification.findById(newNotification._id)
-                    .populate('sender', 'name profileImageUrl');
-
-                // 3. Send the FULL, REAL notification object over the socket
-                const socketId = userSocketMap[userId];
+                
+                // 2. Send Real-time Socket.IO Notification
+                const populatedNotification = await Notification.findById(newNotification._id).populate('sender', 'name profileImageUrl');
+                const socketId = userSocketMap[user._id.toString()];
                 if (socketId) {
-                    console.log(`Emitting REAL notification to user ${userId} on socket ${socketId}`);
                     io.to(socketId).emit("notification", populatedNotification);
                 }
+
+                // --- START: Appended Push Notification Logic ---
+                // 3. Send Web Push Notification (if user is subscribed)
+                if (user.pushSubscription) {
+                    const payload = JSON.stringify({
+                        title: `New Task: ${title}`,
+                        body: `${req.user.name} assigned a new task to you.`,
+                        link: `/user/task-details/${task._id}`
+                    });
+                    
+                    // This sends the notification to the browser's push service
+                    webpush.sendNotification(user.pushSubscription, payload)
+                        .catch(err => console.error(`Error sending push notification to ${user.name}:`, err.statusCode));
+                }
+                // --- END: Appended Push Notification Logic ---
             }
         }
-        // --- END: Corrected Notification Logic ---
         
-        res.status(201).json({ message: "Task Created Successfully", task })
+        res.status(201).json({ message: "Task Created Successfully", task });
 
     } catch (error) {
         console.error("Error creating task:", error);
@@ -611,7 +807,10 @@ const updateTask = async (req, res) => {
     try {
         const task = await Task.findById(req.params.id);
         if (!task) return res.status(404).json({ message: "Task not found" });
-
+        
+        if (!canUserUpdateTaskDetails(task, req.user)) {
+        return res.status(403).json({ message: "Forbidden: You are not authorized to edit this task's details." });
+    }
         // 3. FIXED: Sanitize the incoming checklist to prevent crashes
         if (req.body.todoChecklist) {
             req.body.todoChecklist = req.body.todoChecklist.map(item => {
@@ -630,14 +829,26 @@ const updateTask = async (req, res) => {
         task.todoChecklist = req.body.todoChecklist || task.todoChecklist;
         task.attachments = req.body.attachments || task.attachments;
         task.project = req.body.project || task.project;
+        task.reviewers=
         task.startDate = req.body.startDate || task.startDate;
         task.estimatedHours = req.body.estimatedHours || task.estimatedHours;
-
+        
         if (req.body.assignedTo) {
             if (!Array.isArray(req.body.assignedTo)) {
                 return res.status(400).json({ message: "assignedTo must be an array" });
             }
             task.assignedTo = req.body.assignedTo;
+        }
+
+        if (req.body.reviewers !== undefined) {
+            if (!Array.isArray(req.body.reviewers)) {
+                return res.status(400).json({ message: "reviewers must be an array" });
+            }
+            task.reviewers = req.body.reviewers;
+        }
+        if (req.body.dependencies !== undefined) {
+            // If it exists, we map the array from {value, label} to just the ID.
+            task.dependencies = req.body.dependencies.map(dep => dep.value);
         }
 
         const updatedTask = await task.save();
@@ -671,9 +882,8 @@ try{
 //@access PRIVATE 
 const updateTaskStatus=async(req,res)=>{
 try{
-    const task=await Task.findById(req.params.id);
-    if(!task) return res.status(404).json({message:"Task not found"});
-
+    
+    const task = await Task.findById(req.params.id).populate('dependencies', 'status title'); // 👈 Populate dependencies    if(!task) return res.status(404).json({message:"Task not found"});
     const isAssigned=task.assignedTo.some(
         (userId)=>userId.toString()===req.user._id.toString()
     );
@@ -681,6 +891,20 @@ try{
     if(!isAssigned && req.user.role !=="admin"){
         return res.status(403).json({message:"Not authorized"});
     }
+
+    if (req.body.status === "In Progress" && task.dependencies.length > 0) {
+            const incompleteDependencies = task.dependencies.filter(
+                dep => dep.status !== "Completed"
+            );
+
+            if (incompleteDependencies.length > 0) {
+                // If any dependency is not complete, block the action and send an error.
+                const blockerTitles = incompleteDependencies.map(t => t.title).join(', ');
+                return res.status(400).json({ 
+                    message: `Cannot start this task. It is blocked by: ${blockerTitles}` 
+                });
+            }
+        }
 
     task.status =req.body.status||task.status;
 
@@ -701,11 +925,14 @@ try{
 //@access PRIVATE
 const updateTaskChecklist = async (req, res) => {
     try {
+        
         let { todoChecklist } = req.body;
-        const task = await Task.findById(req.params.id);
+        const task = await Task.findById(req.params.id).populate('dependencies', 'status title');
 
         if (!task) return res.status(404).json({ message: "Task not Found" });
-
+        if (!canUserUpdateChecklist(task, req.user)) {
+        return res.status(403).json({ message: "Forbidden: You are not authorized to update this checklist." });
+    }
         // Authorization check
         const isAssigned = task.assignedTo.some(id => id.toString() === req.user._id.toString());
         if (!isAssigned && req.user.role !== "admin") {
@@ -725,25 +952,47 @@ const updateTaskChecklist = async (req, res) => {
         task.todoChecklist = todoChecklist;
 
         // Progress calculation
-        const completedCount = task.todoChecklist.filter((item) => item.completed).length;
-        const totalItems = task.todoChecklist.length;
-        task.progress = totalItems > 0 ? Math.round((completedCount / totalItems) * 100) : 0;
+        const completedCount = todoChecklist.filter((item) => item.completed).length;
+        const totalItems = todoChecklist.length;
+        const newProgress = totalItems > 0 ? Math.round((completedCount / totalItems) * 100) : 0;
 
-        // Status update logic
-        if (task.progress === 100) {
-            task.status = "Completed";
-        } else if (task.progress > 0) {
-            task.status = "In Progress";
-        } else {
-            task.status = "Pending";
+        let newStatus = "Pending";
+        if (newProgress === 100) {
+            newStatus = "Completed";
+        } else if (newProgress > 0) {
+            newStatus = "In Progress";
         }
 
+        // 3. Add the dependency check BEFORE changing the status
+        // This check runs if the task is about to be moved to "In Progress" or "Completed"
+        if ((newStatus === "In Progress" || newStatus === "Completed") && task.dependencies.length > 0) {
+            const incompleteDependencies = task.dependencies.filter(
+                dep => dep.status !== "Completed"
+            );
+
+            if (incompleteDependencies.length > 0) {
+                const blockerTitles = incompleteDependencies.map(t => t.title).join(', ');
+                // IMPORTANT: We send an error and do NOT save the changes.
+                return res.status(400).json({
+                    message: `Cannot update this task. It is blocked by: ${blockerTitles}`
+                });
+            }
+        }
+
+        // 4. If the check passes, update the task
+        task.todoChecklist = todoChecklist;
+        task.progress = newProgress;
+        task.status = newStatus;
+
         await task.save();
+
 
         const updatedTask = await Task.findById(req.params.id)
             .populate('assignedTo', 'name email profileImageUrl')
             .populate('project', 'name')
-            .populate('remarks.madeBy', 'name email profileImageUrl');
+            .populate('remarks.madeBy', 'name email profileImageUrl')
+            .populate('createdBy', 'name')
+            .populate('reviewers','name');
 
         res.json({ message: "Task checklist updated", task: updatedTask });
 
@@ -1007,6 +1256,219 @@ const addCommentToTask = async (req, res) => {
     }
 };
 
+/**
+ * @desc    Allows an assigned user to submit a completed task for review.
+ * @route   PUT /api/tasks/:id/submit-review
+ * @access  Private (User must be assigned to the task)
+ */
+const submitForReview = async (req, res) => {
+    try {
+        const taskId = req.params.id;
+        const userId = req.user._id;
+
+        const task = await Task.findById(taskId);
+
+        // 1. Check if the task exists
+        if (!task) {
+            return res.status(404).json({ message: "Task not found." });
+        }
+
+        // 2. Security Check: Ensure the logged-in user is assigned to this task.
+        const isUserAssigned = task.assignedTo.some(assigneeId => assigneeId.toString() === userId.toString());
+        
+        if (!isUserAssigned) {
+            return res.status(403).json({ message: "Forbidden: You are not assigned to this task." });
+        }
+
+        // 3. State Check: Ensure the task is in a state where it can be submitted.
+        if (task.reviewStatus !== 'NotSubmitted' && task.reviewStatus !== 'ChangesRequested') {
+            return res.status(400).json({ message: `Cannot submit task with current review status: ${task.reviewStatus}` });
+        }
+        
+        // 4. Update the task statuses
+        task.status = 'Completed'; // The assignee's portion of the work is done.
+        task.reviewStatus = 'PendingReview'; // The task is now awaiting action from the reviewers.
+
+        const updatedTask = await task.save();
+        
+        // You can add a notification to the reviewers here if you'd like
+
+        res.json({ message: "Task submitted for review successfully.", task: updatedTask });
+
+    } catch (error) {
+        console.error("Error submitting task for review:", error);
+        res.status(500).json({ message: "Server Error", error: error.message });
+    }
+};
+
+
+// Helper function to determine the correct reverted status
+const determineRevertedStatus = (task) => {
+    // Check if any item in the checklist is marked as completed
+    const hasProgress = task.todoChecklist.some(item => item.completed);
+    return hasProgress ? 'In Progress' : 'Pending';
+};
+
+
+/**
+ * @desc    Allows a reviewer to process a task that is pending review.
+ * @route   PUT /api/tasks/:id/process-review
+ * @access  Private (User must be a reviewer for the task)
+ */
+const processReview = async (req, res) => {
+    try {
+        const { decision, reviewComment } = req.body;
+        const taskId = req.params.id;
+        const userId = req.user._id;
+
+        // 1. Validate input (Unchanged)
+        if (!decision || !['Approved', 'ChangesRequested'].includes(decision)) {
+            return res.status(400).json({ message: "A valid 'decision' is required ('Approved' or 'ChangesRequested')." });
+        }
+        if (decision === 'ChangesRequested' && !reviewComment) {
+            return res.status(400).json({ message: "A 'reviewComment' is required when requesting changes." });
+        }
+
+        const task = await Task.findById(taskId);
+
+        // 2. Check if the task exists (Unchanged)
+        if (!task) {
+            return res.status(404).json({ message: "Task not found." });
+        }
+
+        // 3. Security Check: Ensure the user is in the reviewers list (Unchanged)
+        const isUserAReviewer = task.reviewers.some(reviewerId => reviewerId.toString() === userId.toString());
+        if (!isUserAReviewer) {
+            return res.status(403).json({ message: "Forbidden: You are not a reviewer for this task." });
+        }
+
+        // --- START: MODIFIED LOGIC ---
+        // This section replaces the old state check and decision logic.
+        if (decision === 'Approved') {
+            // Prevent re-approving a task that is already fully approved.
+            if (task.reviewStatus === 'Approved') {
+                return res.status(400).json({ message: "Task has already been fully approved." });
+            }
+
+            // Smart approval logic: if the reviewer is also the creator, approve completely.
+            if (task.createdBy.toString() === userId.toString()) {
+                task.reviewStatus = 'Approved';
+            } else {
+                task.reviewStatus = 'PendingFinalApproval';
+            }
+        } else { // 'ChangesRequested'
+            // This logic now allows a reviewer to request changes at almost any stage.
+            task.status = determineRevertedStatus(task);
+            
+            if (task.reviewStatus !== 'ChangesRequested') {
+                task.revisionCount += 1;
+                task.revisionHistory.push({
+                    comment: reviewComment,
+                    madeBy: userId
+                });
+            }
+            task.reviewStatus = 'ChangesRequested';
+        }
+        // --- END: MODIFIED LOGIC ---
+
+        const updatedTask = await task.save();
+
+        res.json({ message: `Review processed: ${decision}`, task: updatedTask });
+
+    } catch (error) {
+        console.error("Error processing review:", error);
+        res.status(500).json({ message: "Server Error", error: error.message });
+    }
+};
+
+/**
+ * @desc    Allows the task creator to give final approval or request changes.
+ * @route   PUT /api/tasks/:id/final-approval
+ * @access  Private (User must be the creator of the task)
+ */
+const finalApproveTask = async (req, res) => {
+    try {
+        const { decision, reviewComment } = req.body;
+        const taskId = req.params.id;
+        const userId = req.user._id;
+
+        // 1. Validate input (Unchanged)
+        if (!decision || !['Approved', 'ChangesRequested'].includes(decision)) {
+            return res.status(400).json({ message: "A valid 'decision' is required ('Approved' or 'ChangesRequested')." });
+        }
+        if (decision === 'ChangesRequested' && !reviewComment) {
+            return res.status(400).json({ message: "A 'reviewComment' is required when requesting changes." });
+        }
+
+        const task = await Task.findById(taskId);
+
+        // 2. Check if the task exists (Unchanged)
+        if (!task) {
+            return res.status(404).json({ message: "Task not found." });
+        }
+
+        // 3. Security Check: Ensure the user is the original creator of the task. (Unchanged)
+        if (task.createdBy.toString() !== userId.toString()) {
+            return res.status(403).json({ message: "Forbidden: You are not the creator of this task." });
+        }
+
+        // --- START: MODIFIED LOGIC ---
+        // The rigid state check has been replaced with more flexible logic.
+
+        if (decision === 'Approved') {
+            // Prevent re-approving a task that is already approved.
+            if (task.reviewStatus === 'Approved') {
+                return res.status(400).json({ message: "Task is already approved." });
+            }
+            task.reviewStatus = 'Approved'; // The task is now officially done.
+
+        } else { // 'ChangesRequested'
+            // This now allows the creator to reopen a task at any stage, even if it was already approved.
+            task.status = determineRevertedStatus(task); // Intelligently revert status
+
+            // Only increment revision count if it's a new request for changes.
+            if (task.reviewStatus !== 'ChangesRequested') {
+                task.revisionCount += 1;
+                task.revisionHistory.push({
+                    comment: reviewComment,
+                    madeBy: userId
+                });
+            }
+            task.reviewStatus = 'ChangesRequested';
+        }
+        // --- END: MODIFIED LOGIC ---
+
+        const updatedTask = await task.save();
+
+        res.json({ message: `Final approval processed: ${decision}`, task: updatedTask });
+
+    } catch (error) {
+        console.error("Error in final approval:", error);
+        res.status(500).json({ message: "Server Error", error: error.message });
+    }
+};
+
+// HELPER 1: Stricter check for editing core task details.
+// Only allows the creator, reviewers, or an admin.
+const canUserUpdateTaskDetails = (task, user) => {
+    const userId = user._id.toString();
+    if (user.role === 'admin') return true;
+    if (task.createdBy.toString() === userId) return true;
+    if (task.reviewers.some(reviewerId => reviewerId.toString() === userId)) return true;
+    return false;
+};
+
+// HELPER 2: Broader check for updating just the checklist.
+// Allows the creator, reviewers, OR an assignee.
+const canUserUpdateChecklist = (task, user) => {
+    const userId = user._id.toString();
+    if (user.role === 'admin') return true;
+    if (task.createdBy.toString() === userId) return true;
+    if (task.reviewers.some(reviewerId => reviewerId.toString() === userId)) return true;
+    if (task.assignedTo.some(assigneeId => assigneeId.toString() === userId)) return true;
+    return false;
+};
+
 module.exports={
     getTasks,
     getTasksForSpecificUser,
@@ -1025,4 +1487,9 @@ module.exports={
     getTaskTimeLogs,
     getUserBoardData,
     addCommentToTask,
+    submitForReview,
+    processReview,
+    finalApproveTask,
+    directStatusUpdate,
+    getTasksForCalendar,
 };

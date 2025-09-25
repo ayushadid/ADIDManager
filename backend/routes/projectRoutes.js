@@ -1,6 +1,6 @@
 const express = require("express");
 const router = express.Router();
-const { createProject, getProjects,getAllProjects } = require("../controllers/projectController");
+const { createProject, getProjects,getAllProjects,getProjectGanttData  } = require("../controllers/projectController");
 // 👇 1. Import your adminOnly middleware
 const { protect, adminOnly } = require("../middlewares/authMiddleware");
 
@@ -11,6 +11,8 @@ router.get("/", protect, getProjects);
 router.post("/", protect, adminOnly, createProject);
 
 router.get("/all", protect, getAllProjects);
+
+router.route('/:id/gantt').get(protect, getProjectGanttData);
 
 
 module.exports = router;

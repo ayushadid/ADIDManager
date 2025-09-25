@@ -1,5 +1,6 @@
-import React, { useEffect, useState, useRef, useCallback } from 'react';
+import React, { useEffect, useState, useRef, useCallback, useContext  } from 'react';
 // ... other imports
+import { UserContext } from '../../context/userContext'; // Adjust path if necessary
 import DashboardLayout from '../../components/layouts/DashboardLayout'
 import { PRIORITY_DATA } from '../../utils/data'
 import axiosInstance from '../../utils/axiosinstance'
@@ -14,6 +15,7 @@ import TodoListInput from '../../components/Inputs/TodoListInput'
 import Select from 'react-select';
 import AddAttachmentsInput from '../../components/Inputs/AddAttachmentsInput'
 import ConfirmationAlert from '../../components/ConfirmationAlert';
+import ReviewSection from '../../components/ReviewSection';
 import CommentSection from '../../components/CommentSection';
 
 
@@ -25,11 +27,16 @@ const defaultTodos = [
   { _id: 'default_approved', text: 'Approved', completed: false, isDefault: true },
 ];
 
+// Paste this new component inside CreateTask.jsx
+
+// In CreateTask.jsx
+
 const CreateTask = () => {
   const location=useLocation();
   const{taskId}=location.state||{};
   const navigate=useNavigate();
   const [projects, setProjects] = useState([]);
+  const [allUsers, setAllUsers] = useState([]);
 
   const [taskData,setTaskData]=useState({
     project:"",
@@ -41,12 +48,29 @@ const CreateTask = () => {
     dueDate:null,
     estimatedHours: 0,
     assignedTo:[],
+    reviewers: [],
     todoChecklist:defaultTodos,
     dependencies: [],
     attachments:[],
+    revisionHistory: [],
   });
   
   const [projectTasks, setProjectTasks] = useState([]);
+  // In CreateTask.jsx, after your other state declarations
+
+useEffect(() => {
+    const fetchAllUsers = async () => {
+        try {
+            const response = await axiosInstance.get(API_PATHS.USERS.GET_ALL_USERS);
+            // Assuming your SelectUsers component can handle the full user object
+            setAllUsers(response.data.users || response.data || []);
+        } catch (error) {
+            console.error("Error fetching users", error);
+            toast.error("Could not load users list.");
+        }
+    };
+    fetchAllUsers();
+}, []);
 
   useEffect(() => {
         const fetchProjectTasks = async () => {
@@ -172,6 +196,7 @@ const handleValueChange = useCallback((key, value) => {
 
       const response=await axiosInstance.post(API_PATHS.TASKS.CREATE_TASK,{
         ...taskData,
+        reviewers: taskData.reviewers,
         dueDate: new Date(taskData.dueDate).toISOString(),
         todoChecklist:todoList,
       });
@@ -195,6 +220,7 @@ const handleValueChange = useCallback((key, value) => {
   API_PATHS.TASKS.UPDATE_TASK(taskId),
   {
     ...taskData,
+    reviewers: taskData.reviewers,
     dueDate: new Date(taskData.dueDate).toISOString(),
     // taskData.todoChecklist already has the correct format
   }
@@ -260,14 +286,19 @@ const handleValueChange = useCallback((key, value) => {
           description:taskInfo.description|| "",
           priority:taskInfo.priority,
           status: taskInfo.status,
+          startDate: taskInfo.startDate ? moment(taskInfo.startDate).format("YYYY-MM-DD") : null, // <-- Fixes Start Date
           dueDate:taskInfo.dueDate
             ?moment(taskInfo.dueDate).format("YYYY-MM-DD")
             :null,
           assignedTo:taskInfo?.assignedTo?.map((item)=>item?._id)||[],
+                reviewers: taskInfo.reviewers?.map((item) => item._id) || [], // <-- Fixes Reviewers
           todoChecklist: taskInfo?.todoChecklist || [],
+          estimatedHours: taskInfo.estimatedHours || 0,
           dependencies: taskInfo.dependencies?.map(dep => ({ value: dep._id, label: dep.title })) || [],
           attachments: taskInfo?.attachments || [],
           comments: taskInfo.comments || [],
+          revisionHistory: taskInfo.revisionHistory || [], // <-- CORRECTED
+
         }));
       }
     } catch(error){
@@ -275,6 +306,9 @@ const handleValueChange = useCallback((key, value) => {
     }
 
   };
+   const isBlocked = currentTask?.dependencies?.some(
+        dep => dep.status !== 'Completed'
+    );
 
   const deleteTask=async()=>{
     try{
@@ -521,17 +555,34 @@ const refreshTaskDataWithNewComment = (updatedTask) => {
                 })}
               />
             </div>
+            <div className='mt-3'>
+    <label className='text-xs font-medium text-slate-600'>
+        Reviewers (Optional)
+    </label>
+    <p className="text-xs text-slate-400 mb-1">If empty, the task creator will be the default reviewer.</p>
+    <SelectUsers
+        selectedUsers={taskData.reviewers}
+        setSelectedUsers={(value => {
+            handleValueChange("reviewers", value);
+        })}
+    />
+</div>
             
             <div className='mt-3'>
               <label className="text-xs font-medium text-slate-600">
                 TODO Checklist
               </label>
-
+              {isBlocked && (
+                        <div className="text-xs text-orange-600 bg-orange-50 p-2 rounded-md mt-1">
+                            This checklist is locked until all dependent tasks are completed.
+                        </div>
+                    )}
               <TodoListInput 
                 todoList={taskData?.todoChecklist}
                 setTodoList={(value)=>
                   handleValueChange("todoChecklist",value)
                 }
+                isDisabled={isBlocked}
               />
             </div>
 
@@ -546,6 +597,13 @@ const refreshTaskDataWithNewComment = (updatedTask) => {
                   handleValueChange("attachments",value)
                 }
               />
+
+                {taskId && (
+    <ReviewSection 
+        task={currentTask} // Pass the full, populated task object
+        onTaskReviewed={getTaskDetailsById} 
+    />
+)}
 
               {taskId && (
                     <CommentSection 

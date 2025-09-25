@@ -1,10 +1,12 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useContext } from 'react';
 import DashboardLayout from '../../components/layouts/DashboardLayout';
 import Chart from 'react-apexcharts';
 import axiosInstance from '../../utils/axiosinstance';
 import { API_PATHS } from '../../utils/apiPaths';
 import { useNavigate } from 'react-router-dom';
 import toast from 'react-hot-toast';
+import { UserContext } from '../../context/userContext';
+import { LuClock } from 'react-icons/lu';
 
 // Helper function to format milliseconds into "Xh Ym"
 const formatDuration = (ms) => {
@@ -30,26 +32,23 @@ const AdminDayView = () => {
   const [date, setDate] = useState(new Date());
   const [series, setSeries] = useState([]);
   const [users, setUsers] = useState([]);
-  // 1. Default the view to "all" to show the team view first
   const [selectedUserId, setSelectedUserId] = useState('all');
   const navigate = useNavigate();
-  const [chartHeight, setChartHeight] = useState(200);
+  const [chartHeight, setChartHeight] = useState(250);
+  const [summaryData, setSummaryData] = useState({ tasks: [], totalHours: 0 });
 
-  // Fetch all users for the dropdown (no change here)
   useEffect(() => {
     const fetchUsers = async () => {
       try {
         const response = await axiosInstance.get(API_PATHS.USERS.GET_ALL_USERS);
-        setUsers(response.data || []);
+        setUsers(response.data.users || response.data || []);
       } catch (error) {
         toast.error("Could not fetch users.");
-        console.error("Error fetching users:", error);
       }
     };
     fetchUsers();
   }, []);
 
-  // 2. This useEffect now handles both "All Users" and individual user views
   useEffect(() => {
     const fetchTimeLogs = async () => {
       try {
@@ -58,33 +57,49 @@ const AdminDayView = () => {
         let chartData;
 
         if (selectedUserId === 'all') {
-          // Fetch data from the new "all users" endpoint
           response = await axiosInstance.get(API_PATHS.TIMELOGS.GET_ALL_BY_DAY, {
             params: { date: formattedDate },
           });
-          // Transform data with user name on the Y-axis
-          chartData = response.data.map(log => ({
-            x: log.user.name, // Use user's name as the category
+          const validLogs = response.data.filter(log => log.task && log.user);
+          chartData = validLogs.map(log => ({
+            x: log.user.name,
             y: [ new Date(log.startTime).getTime(), new Date(log.endTime).getTime() ],
             taskId: log.task._id,
-            taskTitle: log.task.title, // Store task title for the tooltip
+            taskTitle: log.task.title,
           }));
         } else {
-          // Fetch data for a single user (existing logic)
           response = await axiosInstance.get(API_PATHS.TIMELOGS.GET_BY_DAY(selectedUserId), {
             params: { date: formattedDate },
           });
-          // Transform data with task title on the Y-axis
-          chartData = response.data.map(log => ({
-            x: log.task.title, // Use task's title as the category
+          const validLogs = response.data.filter(log => log.task);
+          chartData = validLogs.map(log => ({
+            x: log.task.title,
             y: [ new Date(log.startTime).getTime(), new Date(log.endTime).getTime() ],
             taskId: log.task._id,
           }));
         }
 
         setSeries([{ data: chartData }]);
+        
+        // Calculate and set the summary data
+        const validLogsForSummary = response.data.filter(log => log.task);
+        const totalMilliseconds = validLogsForSummary.reduce((sum, log) => sum + log.duration, 0);
+        const totalHours = totalMilliseconds / (1000 * 60 * 60);
 
-        // Dynamically calculate height based on number of unique rows
+        const tasksMap = new Map();
+        validLogsForSummary.forEach(log => {
+            const taskId = log.task._id;
+            if (!tasksMap.has(taskId)) {
+                tasksMap.set(taskId, { title: log.task.title, duration: 0 });
+            }
+            tasksMap.get(taskId).duration += log.duration;
+        });
+
+        setSummaryData({
+            tasks: Array.from(tasksMap.values()),
+            totalHours: totalHours
+        });
+
         const uniqueYCategories = [...new Set(chartData.map(d => d.x))].length;
         const baseHeight = 100;
         const heightPerCategory = 65;
@@ -94,6 +109,7 @@ const AdminDayView = () => {
       } catch (error) {
         console.error("Error fetching time logs:", error);
         setSeries([{ data: [] }]);
+        setSummaryData({ tasks: [], totalHours: 0 });
       }
     };
 
@@ -109,38 +125,43 @@ const AdminDayView = () => {
     chart: {
       type: 'rangeBar',
       height: 450,
-      zoom: {
-      enabled: true,
-    },
       toolbar: { show: false },
       events: {
         dataPointSelection: (event, chartContext, config) => {
           const { taskId } = config.w.config.series[config.seriesIndex].data[config.dataPointIndex];
-          if (taskId) navigate(`/user/tasks/${taskId}/timelogs`);
+          if (taskId) navigate(`/user/task-details/${taskId}`);
         },
       },
     },
-    plotOptions: { bar: { horizontal: true, borderRadius: 10, barHeight: '35%', rangeBarGroupRows: true, } },
-    xaxis: { type: 'datetime', min: startOfDay.getTime(), max: endOfDay.getTime(), labels: { datetimeUTC: false, format: 'HH:mm' }, axisBorder: { show: false }, axisTicks: { show: true }, },
-    yaxis: { show: true, labels: { style: { fontSize: '14px', fontWeight: 500, } } },
-    grid: { show: true, borderColor: '#e0e0e0', strokeDashArray: 4, xaxis: { lines: { show: true } }, yaxis: { lines: { show: false } }, },
-    dataLabels: { enabled: false },
+    plotOptions: { bar: { horizontal: true, borderRadius: 10, barHeight: '35%' } },
+    xaxis: { 
+        type: 'datetime', 
+        min: startOfDay.getTime(), 
+        max: endOfDay.getTime(), 
+        labels: { datetimeUTC: false, format: 'HH:mm' } 
+    },
+    yaxis: { show: true, labels: { style: { fontSize: '14px', fontWeight: 500 } } },
+    grid: { show: true, borderColor: '#e0e0e0', strokeDashArray: 4, xaxis: { lines: { show: true } }, yaxis: { lines: { show: false } } },
     tooltip: {
-      // 3. The tooltip now intelligently shows the task title in the "All Users" view
-      custom: function({ series, seriesIndex, dataPointIndex, w }) {
-        const yData = w.config.series[seriesIndex].data[dataPointIndex].y;
+      custom: function({ seriesIndex, dataPointIndex, w }) {
+        // Get the specific data point that is being hovered
+        const dataPoint = w.config.series[seriesIndex].data[dataPointIndex];
+        if (!dataPoint) return '';
+
+        const yData = dataPoint.y;
         const start = yData[0];
         const end = yData[1];
-        const categoryName = w.globals.labels[dataPointIndex];
-        const taskTitle = w.config.series[seriesIndex].data[dataPointIndex].taskTitle;
+        const categoryName = dataPoint.x; // This is the user or task name for the Y-axis
+        const taskTitle = dataPoint.taskTitle; // This is the specific task title
         const duration = formatDuration(end - start);
         
+        // Build the tooltip HTML dynamically
         const taskHtml = taskTitle ? `<strong>Task:</strong> ${taskTitle}<br>` : '';
 
-        return `<div class="p-2">
-                  <strong>${selectedUserId === 'all' ? 'User' : 'Task'}:</strong> ${categoryName}<br>
-                  ${taskHtml}
-                  <strong>Duration:</strong> ${duration}
+        return `<div class="p-2 shadow-lg rounded-md bg-white border">
+                    <strong>${selectedUserId === 'all' ? 'User' : 'Task'}:</strong> ${categoryName}<br>
+                    ${taskHtml}
+                    <strong>Duration:</strong> ${duration}
                 </div>`;
       }
     },
@@ -163,7 +184,6 @@ const AdminDayView = () => {
               value={selectedUserId}
               onChange={(e) => setSelectedUserId(e.target.value)}
             >
-              {/* 4. The "All Users" option is added to the dropdown */}
               <option value="all">All Users</option>
               {users.map(user => (
                 <option key={user._id} value={user._id}>{user.name}</option>
@@ -180,8 +200,29 @@ const AdminDayView = () => {
             />
           </div>
         </div>
+        
         {series[0]?.data.length > 0 ? (
-          <Chart options={options} series={series} type="rangeBar" height={chartHeight} />
+          <>
+            <Chart options={options} series={series} type="rangeBar" height={chartHeight} />
+
+            <div className="mt-6 pt-4 border-t border-gray-200">
+                <div className="flex justify-between items-center mb-3">
+                    <h3 className="text-lg font-semibold text-gray-700">Daily Summary</h3>
+                    <div className="flex items-center gap-2 font-bold text-lg text-primary">
+                        <LuClock />
+                        <span>Total: {summaryData.totalHours.toFixed(2)} hrs</span>
+                    </div>
+                </div>
+                <ul className="space-y-2">
+                    {summaryData.tasks.map(task => (
+                        <li key={task.title} className="flex justify-between items-center bg-gray-50 p-3 rounded-md">
+                            <span className="text-sm text-gray-800">{task.title}</span>
+                            <span className="text-sm font-semibold text-gray-600">{formatDuration(task.duration)}</span>
+                        </li>
+                    ))}
+                </ul>
+            </div>
+          </>
         ) : (
           <div className="text-center py-10 text-gray-500">No time logs found for this selection.</div>
         )}

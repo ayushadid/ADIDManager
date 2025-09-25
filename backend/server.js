@@ -80,6 +80,7 @@ app.use("/api/timelogs", timelogRoutes);
 app.use("/api/ai", aiRoutes);
 app.use("/api/performance", performanceRoutes);
 app.use("/api/notifications", notificationRoutes);
+app.use("/api/push", require("./routes/pushRoutes"));
 
 // Serve uploaded files
 app.use("/uploads", express.static(path.join(__dirname, "uploads")));

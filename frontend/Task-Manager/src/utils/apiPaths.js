@@ -1,4 +1,4 @@
-export const BASE_URL="http://192.168.1.15:8000" || import.meta.env.VITE_API_URL;
+export const BASE_URL = "http://192.168.1.5:8000";
 
 //utils/apiPaths.js
 export const API_PATHS={
@@ -7,6 +7,10 @@ export const API_PATHS={
         LOGIN:"/api/auth/login", //Authenticate user and return JWT Token
         GET_PROFILE:"/api/auth/profile", //Get Logged in user details
     },
+
+    BLOG: {
+        GET_ALL_POSTS: "/api/blogs",
+        GET_POST_BY_ID: (slug) => `/api/blogs/slug/${slug}`,    },
 
     USERS:{
         GET_ALL_USERS:"/api/users", //Get all users (Admin only)
@@ -37,7 +41,14 @@ export const API_PATHS={
         GET_ACTIVE_TIMER: (taskId) => `/api/tasks/${taskId}/timelogs/active`,
         GET_TASK_TIMELOGS: (taskId) => `/api/tasks/${taskId}/timelogs`,
 
+        // Add these to your TASKS object
+        SUBMIT_FOR_REVIEW: (taskId) => `/api/tasks/${taskId}/submit-review`, // For assignees to submit work
+        PROCESS_REVIEW: (taskId) => `/api/tasks/${taskId}/process-review`, // For reviewers to approve/reject
+        FINAL_APPROVE_TASK: (taskId) => `/api/tasks/${taskId}/final-approval`, // For the creator's final sign-off
+        DIRECT_STATUS_UPDATE: (taskId) => `/api/tasks/${taskId}/direct-status-update`, // For the clickable status pill
+
         GET_USER_BOARD: "/api/tasks/user-board",
+        GET_TASKS_FOR_CALENDAR: "/api/tasks/calendar",
     },
     TIMELOGS: {
         GET_BY_DAY: (userId) => `/api/timelogs/day/${userId}`,
@@ -49,6 +60,7 @@ export const API_PATHS={
         CREATE_PROJECT: "/api/projects", // To create a new project
         GET_MY_PROJECTS: "/api/projects", // To get projects for the logged-in user
         GET_ALL_PROJECTS: "/api/projects/all", // To get all projects (Admin Only)
+        GET_GANTT_DATA: (projectId) => `/api/projects/${projectId}/gantt`,
   },
      AI: {
         CREATE_TASK: "/api/ai/create-task",

@@ -43,4 +43,13 @@ axiosInstance.interceptors.response.use(
     }
 );
 
+export const blogApi = axios.create({
+    baseURL: "http://localhost:5000", // Your CMS Backend
+    timeout: 10000,
+    headers:{
+        "Content-Type":"application/json",
+        Accept:"application/json",
+    },
+});
+
 export default axiosInstance;

@@ -1,7 +1,7 @@
 import React, { useState } from "react";
 import { LuPlus, LuTrash2 } from "react-icons/lu";
 
-const TodoListInput = ({ todoList, setTodoList }) => {
+const TodoListInput = ({ todoList, setTodoList,isDisabled  }) => {
   const [newTodoText, setNewTodoText] = useState("");
 
   // Add a new todo item to the list
@@ -46,6 +46,7 @@ const TodoListInput = ({ todoList, setTodoList }) => {
               checked={item.completed || false}
               // Change 4: Pass the item's unique ID
               onChange={() => handleToggleCompleted(item._id)}
+              disabled={isDisabled}
               className="w-4 h-4 text-primary bg-gray-100 border-gray-300 rounded-sm outline-none cursor-pointer"
             />
             <p className={`text-sm ${item.completed ? 'line-through text-slate-400' : 'text-gray-800'}`}>

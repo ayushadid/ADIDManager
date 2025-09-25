@@ -7,6 +7,9 @@ import {
     LuSheet,   
     LuView,
     LuBell,
+    LuCalendarDays, 
+    LuFolderKanban,
+    LuFileText 
 } from "react-icons/lu"
 
 export const SIDE_MENU_DATA=[
@@ -34,6 +37,18 @@ export const SIDE_MENU_DATA=[
         icon:LuSquarePlus,
         path:"/admin/create-task",
     },
+    // {
+    //     id: "10",
+    //     label: "Blog & Updates",
+    //     icon: LuFileText,
+    //     path: "/admin/blog",
+    // },
+    // {
+    //     id:"08",
+    //     label:"Gantt",
+    //     icon: LuFolderKanban,
+    //     path: "/gantt", // This will be the new page
+    // },
     {
         id:"04",
         label:"Team Members",
@@ -51,6 +66,12 @@ export const SIDE_MENU_DATA=[
     path: "/board",
     icon: LuView,
   },
+  {
+        id:"09", // Give it a new ID
+        label:"Calendar",
+        icon: LuCalendarDays,
+        path: "/calendar",
+    },
     {
         id:"06",
     label: "Shared Sheet",
@@ -63,6 +84,7 @@ export const SIDE_MENU_DATA=[
         icon:LuLogOut,
         path:"logout",
     },
+    
 ];
 
 export const SIDE_MENU_USER_DATA=[
@@ -84,6 +106,12 @@ export const SIDE_MENU_USER_DATA=[
         icon:LuClipboardCheck,
         path:"/user/tasks",
     },
+    // {
+    //     id: "10",
+    //     label: "Blog & Updates",
+    //     icon: LuFileText,
+    //     path: "/admin/blog",
+    // },
     {
         id:"07",
       label: "My Day View",
@@ -95,6 +123,12 @@ export const SIDE_MENU_USER_DATA=[
     path: "/board",
     icon: LuView,
   },
+  {
+        id:"09", // Give it a new ID
+        label:"Calendar",
+        icon: LuCalendarDays,
+        path: "/calendar",
+    },
     {
         id:"06",
     label: "Shared Sheet",

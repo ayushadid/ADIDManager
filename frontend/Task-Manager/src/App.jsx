@@ -22,7 +22,10 @@ import SharedSheet from './pages/Admin/SharedSheet'; // Add this line
 import DailyLogChart from './pages/Admin/DailyLogChart';
 import UserDailyLogChart from './pages/User/UserDailyLogChart';
 import ProjectBoard from './pages/User/ProjectBoard';
+import GanttChartPage from './pages/Admin/GanttChartPage';
 import NotificationsPage from './pages/User/NotificationsPage';
+import BlogIndexPage from './pages/Admin/BlogIndexPage';
+import BlogPostPage from './pages/Admin/BlogPostPage';
 import UserProvider, { UserContext } from './context/userContext';
 import { Toaster } from 'react-hot-toast';
 
@@ -45,14 +48,22 @@ const App = () => {
                             <Route path="/admin/tasks" element={<ManageTasks />} />
                             <Route path="/admin/create-task" element={<CreateTask />} />
                             <Route path="/admin/users" element={<ManageUsers />} />
-                            <Route path="/admin/calendar" element={<TaskCalendar />} />
+                            <Route path="/calendar" element={<TaskCalendar />} />
                             <Route path="/shared-sheet" element={<SharedSheet />} />
                             <Route path="/admin/my-day-view" element={<DailyLogChart />} />
                             <Route path="/notifications" element={<NotificationsPage />} />
+                            
+                            {/* --- 2. Add the new routes for the blog pages here --- */}
+                            <Route path="/admin/blog" element={<BlogIndexPage />} />
+                            <Route path="/admin/blog/:slug" element={<BlogPostPage />} />
+                            {/* --- End of new routes --- */}
+
                             {/* NEW ROUTE FOR USER-SPECIFIC TASKS (Admin Only) */}
                             {/* This path matches what was used in UserCard.jsx: /manage-users/:userId/tasks */}
                             <Route path="/admin/users/:userId/tasks" element={<UserTasksDetails />} />
                             <Route path="/admin/tasks/:taskId/timelogs" element={<TaskTimeLogsPage />} />
+                            <Route path="/gantt/:projectId?" element={<GanttChartPage />} />
+
                         </Route>
 
                         {/* User Routes */}
@@ -63,8 +74,11 @@ const App = () => {
                             <Route path="/user/my-day-view" element={<UserDailyLogChart />} />
                             <Route path="/user/task-details/:id" element={<ViewTaskDetails />} />
                             <Route path="/board" element={<ProjectBoard />} />
+                            <Route path="/calendar" element={<TaskCalendar />} />
                             <Route path="/notifications" element={<NotificationsPage />} />
                             <Route path="/user/tasks/:taskId/timelogs" element={<TaskTimeLogsPage />} />
+                            <Route path="/gantt/:projectId?" element={<GanttChartPage />} />
+
                         </Route>
 
                         {/* Default Route*/}

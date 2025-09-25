@@ -17,6 +17,13 @@ const commentSchema = new mongoose.Schema({
     createdAt: { type: Date, default: Date.now },
 });
 
+// --- NEW: Sub-schema for logging revision requests ---
+const revisionLogSchema = new mongoose.Schema({
+    comment: { type: String, required: true },
+    madeBy: { type: mongoose.Schema.Types.ObjectId, ref: "User", required: true },
+    createdAt: { type: Date, default: Date.now },
+});
+
 const TaskSchema = new mongoose.Schema({
     project: {
         type: mongoose.Schema.Types.ObjectId,
@@ -30,30 +37,28 @@ const TaskSchema = new mongoose.Schema({
     assignedTo: [{ type: mongoose.Schema.Types.ObjectId, ref: "User" }],
     createdBy: { type: mongoose.Schema.Types.ObjectId, ref: "User" },
 
-    // --- START: New Fields for Gantt Chart & Dependencies ---
-
-    // The planned start date of the task.
-    startDate: {
-        type: Date,
-    },
-    // The planned end date of the task. Your existing dueDate is perfect for this.
-    dueDate: {
-        type: Date,
-        required: true
-    },
-    // The estimated effort required for the task, in hours.
-    estimatedHours: {
-        type: Number,
-        default: 0,
-    },
-    // An array of other Task IDs that must be completed before this one can start.
-    dependencies: [{
+    // --- START: MODIFIED Review System Fields ---
+    reviewers: [{ // Changed from 'reviewer' to 'reviewers' and is now an array
         type: mongoose.Schema.Types.ObjectId,
-        ref: 'Task'
+        ref: 'User',
     }],
+    reviewStatus: {
+        type: String,
+        enum: ['NotSubmitted', 'PendingReview', 'PendingFinalApproval', 'Approved', 'ChangesRequested'],
+        default: 'NotSubmitted'
+    },
+    revisionCount: { // NEW: To count how many times changes are requested
+        type: Number,
+        default: 0
+    },
+    revisionHistory: [revisionLogSchema], // NEW: A log for revision comments
+    // --- END: MODIFIED Review System Fields ---
 
-    // --- END: New Fields ---
-
+    startDate: { type: Date },
+    dueDate: { type: Date, required: true },
+    estimatedHours: { type: Number, default: 0 },
+    dependencies: [{ type: mongoose.Schema.Types.ObjectId, ref: 'Task' }],
+    
     attachments: [{ type: String }],
     todoChecklist: [todoSchema],
     progress: { type: Number, default: 0 },
