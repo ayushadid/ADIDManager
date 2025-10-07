@@ -30,7 +30,9 @@ import UserProvider, { UserContext } from './context/userContext';
 import { Toaster } from 'react-hot-toast';
 
 // Import the new component
-import UserTasksDetails from './pages/Admin/UserTasksDetails'; // Adjust path if necessary
+import UserTasksDetails from './pages/Admin/UserTasksDetails'; 
+import UserTasksDetails from './pages/Admin/UserTasksDetails';
+import NotFoundPage from './pages/NotFoundPage'; // Adjust path if necessary
 
 
 const App = () => {
@@ -83,6 +85,8 @@ const App = () => {
 
                         {/* Default Route*/}
                         <Route path="/" element={<Root />} />
+
+                        <Route path="*" element={<NotFoundPage />} />
                     </Routes>
                 </Router>
             </div>
